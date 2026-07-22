@@ -19,6 +19,37 @@ lesson here.
 
 ---
 
+## Update: tracked checklist (Codex `update_plan`)
+
+The first version told the model (in prose) to "decompose the objective into
+a checklist" — but that checklist lived only in the model's message text. It
+was never stored, never tracked, and nothing got checked off as the run
+progressed. `/goal` just took the objective as-is.
+
+This revision ports **Codex's `update_plan`** on top of `/goal` so the
+checklist is real, tracked execution state:
+
+- New tool **`update_goal_plan`** — the model sends the *full* list of steps
+  (`step` + `status` ∈ `pending`/`in_progress`/`completed`), at most one
+  `in_progress`. It's the model's **first action** on a fresh goal.
+- The plan lives in `GoalState.plan`, persisted as branch-aware session
+  snapshots + the JSON mirror (same machinery as the rest of the state).
+- Progress is rendered everywhere: footer (`plan 2/5`), `/goal status`, the
+  per-turn continuation nudges (with `[ ]`/`[~]`/`[x]` glyphs), and the
+  transcript entry renderer.
+- **`update_goal({complete})` is refused while any step is `pending` or
+  `in_progress`** — finish or drop them first (Codex's "no dangling items"
+  discipline). The user's `/goal complete` still forces it.
+- Legacy snapshots without `plan` are normalized to `[]` on load, so old
+  sessions keep working.
+
+Verified end-to-end: on `/goal Create a file ./out.txt … then verify`, the
+model calls `update_goal_plan` to decompose into 3 steps, flips each to
+`completed` as it verifies them, then completes — with the full checklist
+preserved in the final goal state.
+
+---
+
 ## 1. Background: how pi's agent loop actually works
 
 Pi's vanilla loop has exactly one decision point, and it lives in the model:

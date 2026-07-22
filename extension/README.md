@@ -20,16 +20,35 @@ detection, mid-cycle budget enforcement).
   continuation allowance and kicks the agent again.
 - `/goal clear` — drop the goal entirely.
 
-The model gets three tools (Codex-style intentional asymmetry):
-`create_goal` (only on explicit user request), `update_goal` (complete only),
-`get_goal`. Pause/resume/budget transitions are user- or system-controlled.
+The model gets four tools (Codex-style intentional asymmetry):
+`create_goal` (only on explicit user request), `update_goal_plan` (maintains
+the tracked checklist), `update_goal` (complete only), `get_goal`. Pause/
+resume/budget transitions are user- or system-controlled.
+
+## Tracked checklist (Codex `update_plan`)
+
+A goal carries a **tracked checklist** the model maintains with the
+`update_goal_plan` tool. This is *active execution state*, not UI decoration
+— it is what gets "checked by the run" and prevents the agent from drifting
+off the objective.
+
+- On a fresh goal the model's **first action** is to decompose the objective
+  into 3–7 verifiable steps (`pending`/`in_progress`/`completed`).
+- It sends the **full list** on every update (never a single-step patch),
+  and **at most one step** may be `in_progress` at a time.
+- As work proceeds it flips steps `in_progress → completed`, so the footer
+  (`plan 2/5`), the `/goal status` output, the continuation nudges, and the
+  transcript snapshots all reflect live progress.
+- `update_goal({complete})` is **refused while any step is still `pending` or
+  `in_progress`** — finish or drop them first. (The user's `/goal complete`
+  bypasses this.) This is Codex's "no dangling items" discipline.
 
 ## How it works
 
 | Mechanism | Pi hook |
 |---|---|
 | `/goal` parsing; goal-starting input becomes a real prompt | `input` (transform) |
-| Goal protocol + progress in the system prompt (survives compaction) | `before_agent_start` |
+| Goal protocol + live checklist + progress in the system prompt (survives compaction) | `before_agent_start` |
 | Wall-clock start, per-cycle buffers | `agent_start` |
 | Tool call/output recording for stall fingerprints | `tool_execution_start/end` |
 | Near-live token accounting; mid-cycle budget enforce (90% steer warning, 100% abort) | `turn_end` |
@@ -63,14 +82,16 @@ goal state of that point in history. A JSON mirror under
 ## Tuning
 
 Defaults live in `types.ts` (`DEFAULTS`): `maxContinuations: 25`,
-`warnFraction: 0.9`, `maxStallWarnings: 2`, `fingerprintWindow: 8`.
+`warnFraction: 0.9`, `maxStallWarnings: 2`, `fingerprintWindow: 8`,
+`maxPlanSteps: 12`, `maxStepLength: 200`.
 
 ## Files
 
 - `index.ts` — hook wiring
 - `runtime.ts` — state machine, accounting, the loop
 - `input.ts` — /goal parsing (input-event based, not a command — see why inside)
-- `tools.ts` — model-facing tools
+- `tools.ts` — model-facing tools (`create_goal`, `update_goal_plan`,
+  `update_goal`, `get_goal`)
 - `prompts.ts` — system block + nudge/kickoff prompts
 - `state.ts` — branch-aware entries + file mirror
 - `stall.ts` — run fingerprinting + stall detection

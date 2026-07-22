@@ -21,7 +21,7 @@ import { dirname, join } from "node:path";
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { ENTRY_TYPE, type GoalState } from "./types.ts";
+import { ENTRY_TYPE, type GoalState, type PlanStep } from "./types.ts";
 
 /** Latest goal snapshot on the current branch, or null. */
 export function latestOnBranch(ctx: ExtensionContext): GoalState | null {
@@ -94,6 +94,29 @@ export function isGoalState(value: unknown): value is GoalState {
 }
 
 /**
+ * Normalize a reconstructed snapshot: backfill the `plan` field (absent on
+ * snapshots from before the tracked-checklist feature) and drop malformed
+ * plan entries so a corrupt mirror can't crash the renderer.
+ */
+export function normalizeGoalState(goal: GoalState): GoalState {
+	if (!Array.isArray(goal.plan)) goal.plan = [];
+	goal.plan = goal.plan.filter(isValidStep).map((s) => ({
+		step: typeof s.step === "string" ? s.step : String(s.step),
+		status: s.status,
+	}));
+	return goal;
+}
+
+function isValidStep(value: unknown): value is PlanStep {
+	if (typeof value !== "object" || value === null) return false;
+	const s = value as Record<string, unknown>;
+	return (
+		typeof s.step === "string" &&
+		(s.status === "pending" || s.status === "in_progress" || s.status === "completed")
+	);
+}
+
+/**
  * Reconstruct goal state. On session start the newest of branch/file wins;
  * on tree navigation only the branch is consulted (allowFileFallback=false).
  */
@@ -102,8 +125,9 @@ export async function reconstructGoal(
 	opts: { allowFileFallback: boolean },
 ): Promise<GoalState | null> {
 	const onBranch = latestOnBranch(ctx);
-	if (!opts.allowFileFallback) return onBranch;
+	if (!opts.allowFileFallback) return onBranch ? normalizeGoalState(onBranch) : null;
 	const onDisk = await readMirror(ctx);
-	if (onBranch && onDisk) return onBranch.updatedAt >= onDisk.updatedAt ? onBranch : onDisk;
-	return onBranch ?? onDisk;
+	const winner =
+		onBranch && onDisk ? (onBranch.updatedAt >= onDisk.updatedAt ? onBranch : onDisk) : onBranch ?? onDisk;
+	return winner ? normalizeGoalState(winner) : null;
 }

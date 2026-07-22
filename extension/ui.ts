@@ -9,15 +9,17 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 
-import { fmtDuration, fmtTokens, progressLine } from "./prompts.ts";
+import { fmtDuration, fmtTokens, planCounts, progressLine } from "./prompts.ts";
 import type { GoalState } from "./types.ts";
 
 const STATUS_KEY = "goal";
 
-/** Footer status text, e.g. "⚑ goal: active · cont 2/25 · 12.4k/100k tok". */
+/** Footer status text, e.g. "⚑ goal: active · plan 2/5 · cont 2/25 · 12.4k/100k tok". */
 export function statusText(goal: GoalState): string {
 	const budget = goal.tokenBudget !== null ? `/${fmtTokens(goal.tokenBudget)}` : "";
-	return `⚑ goal: ${goal.status} · cont ${goal.continuations}/${goal.maxContinuations} · ${fmtTokens(goal.tokensUsed)}${budget} tok`;
+	const { done, total } = planCounts(goal);
+	const plan = total === 0 ? "plan –" : `plan ${done}/${total}`;
+	return `⚑ goal: ${goal.status} · ${plan} · cont ${goal.continuations}/${goal.maxContinuations} · ${fmtTokens(goal.tokensUsed)}${budget} tok`;
 }
 
 /** Refresh the footer status bar (no-op without a UI). */
@@ -44,6 +46,16 @@ export function formatGoal(goal: GoalState): string {
 		`Objective: ${goal.objective}`,
 		`Progress:  ${progressLine(goal)}`,
 	];
+	if (goal.plan.length > 0) {
+		const { done, total } = planCounts(goal);
+		lines.push(`Plan:      ${done}/${total} steps done`);
+		for (const s of goal.plan) {
+			const box = s.status === "completed" ? "[x]" : s.status === "in_progress" ? "[~]" : "[ ]";
+			lines.push(`           ${box} ${s.step}`);
+		}
+	} else {
+		lines.push("Plan:      (not yet decomposed — call update_goal_plan first)");
+	}
 	if (goal.cacheTokens > 0) lines.push(`Cache:     ${fmtTokens(goal.cacheTokens)} cache tokens`);
 	if (goal.budgetWarned) lines.push("Budget:    wrap-up warning already delivered");
 	if (goal.stallWarnings > 0) lines.push(`Stalls:    ${goal.stallWarnings} stall warning(s)`);
@@ -54,10 +66,13 @@ export function formatGoal(goal: GoalState): string {
 /** Completion report the model is instructed to relay to the user. */
 export function completionReport(goal: GoalState): string {
 	const budget = goal.tokenBudget !== null ? ` of ${fmtTokens(goal.tokenBudget)} budget` : " (no budget set)";
+	const { done, total } = planCounts(goal);
+	const planLine = total > 0 ? ` · ${done}/${total} plan steps done` : "";
 	return (
 		`Goal achieved. Report final usage to the user: ` +
 		`${fmtTokens(goal.tokensUsed)} tokens used${budget}; ` +
-		`${goal.runs} runs, ${goal.continuations} continuations; ` +
+		`${goal.runs} runs, ${goal.continuations} continuations` +
+		`${planLine}; ` +
 		`${fmtDuration(goal.timeUsedSeconds)} elapsed.`
 	);
 }
@@ -81,6 +96,15 @@ export function registerGoalEntryRenderer(pi: import("@earendil-works/pi-coding-
 		if (expanded) {
 			text += `\n${theme.fg("muted", goal.objective)}`;
 			if (goal.stopReason) text += `\n${theme.fg("dim", `reason: ${goal.stopReason}`)}`;
+			if (Array.isArray(goal.plan) && goal.plan.length > 0) {
+				const { done, total } = planCounts(goal);
+				text += `\n${theme.fg("dim", `plan ${done}/${total}:`)}`;
+				for (const s of goal.plan) {
+					const box = s.status === "completed" ? "[x]" : s.status === "in_progress" ? "[~]" : "[ ]";
+					const color = s.status === "completed" ? "success" : s.status === "in_progress" ? "accent" : "dim";
+					text += `\n${theme.fg(color as never, `  ${box} ${s.step}`)}`;
+				}
+			}
 		}
 		return new Text(text, 0, 0);
 	});

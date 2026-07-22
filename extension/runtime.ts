@@ -41,16 +41,11 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 import { extractBlockedReason, hasAssistantMessage } from "./accounting.ts";
-import {
-	buildAntiStallPrompt,
-	buildBudgetPrompt,
-	buildContinuationPrompt,
-	buildSystemBlock,
-} from "./prompts.ts";
+import { buildAntiStallPrompt, buildBudgetPrompt, buildContinuationPrompt, buildSystemBlock, planCounts } from "./prompts.ts";
 import { reconstructGoal, writeMirror } from "./state.ts";
 import { detectStall, fingerprintRun, pushFingerprint, type RecordedCall } from "./stall.ts";
 import { completionReport, refreshStatus } from "./ui.ts";
-import { DEFAULTS, ENTRY_TYPE, NUDGE_TYPE, type GoalState, nowSeconds } from "./types.ts";
+import { DEFAULTS, ENTRY_TYPE, NUDGE_TYPE, type GoalState, type PlanStep, nowSeconds } from "./types.ts";
 
 export interface GoalOptions {
 	tokenBudget?: number | null;
@@ -369,12 +364,56 @@ export class GoalRuntime {
 			budgetWarned: false,
 			stallWarnings: 0,
 			fingerprints: [],
+			plan: [],
 			createdAt: now,
 			updatedAt: now,
 		};
 		this.pendingBlocked = null;
 		this.persist(ctx, { snapshot: true });
 		return this.goal;
+	}
+
+	/**
+	 * Replace the tracked checklist (Codex `update_plan` model: the agent
+	 * sends the whole list each time). Validates statuses and the at-most-one
+	 * in_progress rule, then persists a snapshot so the transcript shows the
+	 * evolving plan.
+	 */
+	updatePlan(
+		steps: Array<{ step?: unknown; status?: unknown }>,
+		ctx: ExtensionContext,
+	): { goal: GoalState; next: string } {
+		const g = this.goal;
+		if (!g) throw new Error("no active goal to plan — create one with /goal <objective> first");
+		if (g.status !== "active") throw new Error(`goal is ${g.status}, not active`);
+
+		const cleaned: PlanStep[] = [];
+		let inProgress = 0;
+		for (const raw of steps) {
+			const stepText = typeof raw.step === "string" ? raw.step.trim() : "";
+			if (!stepText) throw new Error("every plan step must have a non-empty `step` string");
+			if (stepText.length > DEFAULTS.maxStepLength)
+				throw new Error(`step too long (max ${DEFAULTS.maxStepLength} chars): "${stepText.slice(0, 60)}…"`);
+			if (raw.status !== "pending" && raw.status !== "in_progress" && raw.status !== "completed")
+				throw new Error(`invalid status "${String(raw.status)}" — must be pending | in_progress | completed`);
+			if (raw.status === "in_progress") inProgress++;
+			cleaned.push({ step: stepText, status: raw.status });
+		}
+		if (cleaned.length === 0) throw new Error("plan must contain at least one step");
+		if (cleaned.length > DEFAULTS.maxPlanSteps)
+			throw new Error(`plan too large: ${cleaned.length} steps (max ${DEFAULTS.maxPlanSteps}). Aim for 3–7; split the goal differently.`);
+		if (inProgress > 1) throw new Error(`at most one step may be in_progress at a time (got ${inProgress})`);
+
+		g.plan = cleaned;
+		this.persist(ctx, { snapshot: true });
+
+		const { done, total } = planCounts(g);
+		const hasInProgress = cleaned.some((s) => s.status === "in_progress");
+		const next =
+			total === done
+				? `All ${total} steps are completed. If the objective is verified, call update_goal({status: "complete"}).`
+				: `Plan updated (${done}/${total} done). Continue: ${hasInProgress ? "finish the in_progress step, then mark it completed" : "call update_goal_plan again to mark the next pending step in_progress and start it"}.`;
+		return { goal: g, next };
 	}
 
 	/** Replace the current goal (user-only; resets all accounting). */
@@ -409,11 +448,28 @@ export class GoalRuntime {
 	 * Mark complete. Returns an instruction for the model; the exact final
 	 * usage report is delivered separately at agent_end (after the final
 	 * cycle is accounted) via notify + the transcript snapshot.
+	 *
+	 * Unless `force` is set (the user's `/goal complete`), completion is
+	 * REFUSED while the tracked checklist has any pending or in_progress
+	 * steps — the Codex "no dangling items" discipline. The model must
+	 * finish or drop those steps first via update_goal_plan.
 	 */
-	complete(ctx: ExtensionContext): string {
+	complete(ctx: ExtensionContext, opts: { force?: boolean } = {}): string {
 		const g = this.goal;
 		if (!g) throw new Error("no goal to complete");
 		if (g.status === "complete") throw new Error("goal is already complete");
+		if (!opts.force) {
+			const unfinished = g.plan.filter((s) => s.status !== "completed");
+			if (unfinished.length > 0) {
+				const list = unfinished
+					.map((s) => `  - [${s.status === "in_progress" ? "~" : " "}] ${s.step}`)
+					.join("\n");
+				throw new Error(
+					`Cannot complete the goal: ${unfinished.length} step(s) are not completed yet. ` +
+						`Finish and mark each completed (or drop it) via update_goal_plan before calling update_goal:\n${list}`,
+				);
+			}
+		}
 		g.status = "complete";
 		g.stopReason = undefined;
 		g.completedAt = nowSeconds();

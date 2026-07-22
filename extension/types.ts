@@ -22,6 +22,23 @@
 
 export type GoalStatus = "active" | "paused" | "budget_limited" | "complete";
 
+/**
+ * Tracked checklist (Codex `update_plan` model).
+ *
+ * The model owns the full list and rewrites it on every update (it never
+ * patches a single step). Statuses flip as work proceeds; at most one step
+ * may be `in_progress` at a time. This is *active execution state*, not UI
+ * decoration — it is what gets "checked by the run" and what prevents the
+ * agent from drifting off the objective.
+ */
+export type StepStatus = "pending" | "in_progress" | "completed";
+
+export interface PlanStep {
+	/** Short, verifiable description of this deliverable. */
+	step: string;
+	status: StepStatus;
+}
+
 /** One agent run, fingerprinted for stall detection. */
 export interface RunFingerprint {
 	/** Hash of the sorted set of tool calls (name + args) made in the run. */
@@ -38,6 +55,14 @@ export interface GoalState {
 	status: GoalStatus;
 	/** Why the goal left "active" (user pause, budget wall, stall, blocked, ...). */
 	stopReason?: string;
+
+	/**
+	 * Tracked checklist maintained by the model via the `update_goal_plan` tool.
+	 * Empty until the model decomposes the objective (it is told to do this as
+	 * its first action on a fresh goal). May be absent on legacy snapshots; the
+	 * loader normalizes missing → [].
+	 */
+	plan: PlanStep[];
 
 	/** Hard token budget (input+output). null = unlimited. */
 	tokenBudget: number | null;
@@ -82,6 +107,10 @@ export const DEFAULTS = {
 	maxStallWarnings: 2,
 	/** Number of run fingerprints retained for stall detection. */
 	fingerprintWindow: 8,
+	/** Hard cap on plan steps. The prompt asks for 3–7; this is the ceiling. */
+	maxPlanSteps: 12,
+	/** Max length of a single plan step description. */
+	maxStepLength: 200,
 } as const;
 
 export function nowSeconds(): number {

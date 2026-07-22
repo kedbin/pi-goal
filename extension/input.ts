@@ -144,7 +144,7 @@ export async function handleGoalInput(
 				return { action: "transform", text: buildResumeUserMessage(rt.goal!) };
 			}
 			case "complete": {
-				const report = rt.complete(ctx);
+				const report = rt.complete(ctx, { force: true });
 				notify(report, "info");
 				return { action: "handled" };
 			}
